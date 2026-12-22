@@ -71,3 +71,44 @@ test("search caps what searchAll returns without changing the order", () => {
   const capped = store.search("Leeds", { transactionType: "sale" } as never, 2);
   assert.deepEqual(capped.map((l) => l.primary.price), [120_000, 130_000]);
 });
+
+test("comma-qualified sub-areas do not falsely match a covered parent city", () => {
+  const store = new ListingStore();
+  store.add(
+    [
+      F({ portalListingId: "l1", address: "Flat 1, Hackney, London", transactionType: "rent", price: 1800 }),
+      F({ portalListingId: "l2", address: "Studio, Ealing, London", transactionType: "rent", price: 1700 }),
+    ],
+    "London",
+  );
+  store.add(
+    [F({ portalListingId: "c1", address: "High Street, Camden, London", transactionType: "rent", price: 1900 })],
+    "Camden, London",
+  );
+
+  // "Westminster, London" asks for Westminster, not all of London.
+  assert.equal(store.coversArea("Westminster, London"), false);
+  assert.equal(store.searchAll("Westminster, London", { transactionType: "rent" } as never).length, 0);
+
+  // Country qualifiers and covered boroughs still match.
+  assert.equal(store.coversArea("London, UK"), true);
+  assert.equal(store.coversArea("Camden, London"), true);
+  assert.equal(store.searchAll("Camden, London", { transactionType: "rent" } as never).length, 1);
+});
+
+test("isAreaFresh tracks freshness per added area", () => {
+  const store = new ListingStore();
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  (store as any).snapshot = {
+    collectedAt: old,
+    areas: ["london"],
+    listings: [{ ...F({ portalListingId: "old1", address: "London", price: 500_000 }), areas: ["london"] }],
+  };
+  (store as any).areaCollectedAt.set("london", old);
+
+  assert.equal(store.isAreaFresh("London", 60 * 60 * 1000), false);
+
+  store.add([F({ portalListingId: "new1", address: "Westminster", price: 600_000 })], "Westminster");
+  assert.equal(store.isAreaFresh("Westminster", 60 * 60 * 1000), true);
+  assert.equal(store.isAreaFresh("London", 60 * 60 * 1000), false);
+});

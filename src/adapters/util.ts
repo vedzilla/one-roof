@@ -16,11 +16,18 @@ export function extractNextData(html: string): any | undefined {
   }
 }
 
-/** Parse a UK price display string ("£335,000", "£1,250 pcm") to a number. */
+/**
+ * Parse a UK price display string ("£335,000", "£1,250 pcm", "£1,850 pcm (£427 pw)")
+ * to the leading numeric amount. Stopping at the first amount avoids concatenating
+ * dual monthly/weekly strings into numbers like 2000462.
+ */
 export function parsePriceGBP(s?: string): number {
   if (!s) return 0;
-  const digits = s.replace(/[^\d]/g, "");
-  return digits ? Number(digits) : 0;
+  const gbp = s.match(/£\s*([\d,]+(?:\.\d{1,2})?)/);
+  const raw = gbp ? gbp[1] : s.match(/([\d,]+(?:\.\d{1,2})?)/)?.[1];
+  if (!raw) return 0;
+  const n = Number(raw.replace(/,/g, ""));
+  return Number.isFinite(n) ? n : 0;
 }
 
 /** Turn free text into an OnTheMarket-style location slug. */

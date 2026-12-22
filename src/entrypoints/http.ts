@@ -11,6 +11,7 @@ import { buildServer, createContext } from "../mcp/server.js";
 import { federatedSearch } from "../federation/search.js";
 import { resolvePortalLocation } from "../federation/locate.js";
 import { extractPostcode, extractPaon, saleFor } from "../mcp/intelligence.js";
+import { CACHE_HIT_FLOOR } from "../store/listingStore.js";
 import type { SearchCriteria, FederatedListing } from "../core/types.js";
 
 /**
@@ -27,13 +28,6 @@ const PORT = Number(process.env.PORT ?? 8787);
 
 /** Upper bound on rows in one search response. A covered city is ~450. */
 const MAX_ROWS = 500;
-
-/**
- * How many incidental snapshot matches count as "we already have this place".
- * Below it, the query gets a real portal search and the cached rows are merged
- * in: one listing whose address happens to contain "LS6" is not an LS6 search.
- */
-const CACHE_HIT_FLOOR = 12;
 
 function allowedTokens(): Set<string> {
   return new Set(
@@ -216,12 +210,15 @@ async function handleApi(
       maxBedrooms: num(body.maxBedrooms),
     };
 
+    const fresh = body.fresh === true;
+
     // Read-through cache: serve instantly from the snapshot, but only when the
-    // snapshot actually covers the place asked for. The board pages through the
-    // whole match set, so send all of it (bounded, and `total` says what the
-    // bound cut) rather than a silent top slice.
+    // snapshot actually covers the place asked for (and the caller did not ask
+    // for a fresh live pull). The board pages through the whole match set, so
+    // send all of it (bounded, and `total` says what the bound cut) rather than
+    // a silent top slice.
     let cached: FederatedListing[] = [];
-    if (ctx.store?.loaded) {
+    if (!fresh && ctx.store?.loaded) {
       const all = ctx.store.searchAll(query, criteria);
       cached = all;
       if (all.length > 0 && (ctx.store.coversArea(query) || all.length >= CACHE_HIT_FLOOR)) {
@@ -232,7 +229,7 @@ async function handleApi(
           JSON.stringify({
             status: "ok",
             source: "cached",
-            collectedAt: ctx.store.collectedAt,
+            collectedAt: ctx.store.collectedAtFor(query),
             coveredAreas: ctx.store.coveredAreas,
             coverage: hits.length < all.length ? "partial" : "complete",
             total: all.length,

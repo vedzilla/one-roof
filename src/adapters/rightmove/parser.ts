@@ -1,4 +1,5 @@
 import type { Listing, ListingStatus, PropertyKind } from "../../core/types.js";
+import { parsePriceGBP } from "../util.js";
 
 /**
  * Pure parsers for Rightmove pages. No network here — every function takes a
@@ -141,8 +142,10 @@ function mapStatus(displayStatus?: string): ListingStatus {
 /** Map one search-results property object to a normalised Listing. */
 export function normaliseSearchProperty(p: any): Listing {
   const id = String(p.id);
-  const amount = p.price?.amount ?? 0;
-  const isRent = p.transactionType === "rent" || p.price?.frequency === "monthly";
+  const rawAmount = p.price?.amount ?? 0;
+  const freq = String(p.price?.frequency ?? "").toLowerCase();
+  const isRent = p.transactionType === "rent" || freq === "monthly" || freq === "weekly";
+  const amount = isRent && freq === "weekly" ? weeklyToMonthly(rawAmount, p.price?.displayPrices) : rawAmount;
   const imageUrls: string[] = Array.isArray(p.images)
     ? p.images.map((im: any) => im.srcUrl ?? im.url).filter(Boolean)
     : [];
@@ -170,6 +173,17 @@ export function normaliseSearchProperty(p: any): Listing {
     firstSeen: p.firstVisibleDate,
     addedOrReduced: p.listingUpdate?.listingUpdateReason,
   };
+}
+
+function weeklyToMonthly(weeklyAmount: number, displayPrices?: any[]): number {
+  if (Array.isArray(displayPrices)) {
+    const pcm = displayPrices.find((d) => typeof d?.displayPrice === "string" && /\bpcm\b/i.test(d.displayPrice));
+    if (pcm) {
+      const parsed = parsePriceGBP(pcm.displayPrice);
+      if (parsed > 0) return parsed;
+    }
+  }
+  return weeklyAmount > 0 ? Math.round((weeklyAmount * 52) / 12) : 0;
 }
 
 /** Rightmove states sizes like "1,024 sq. ft." — return m² when parseable. */

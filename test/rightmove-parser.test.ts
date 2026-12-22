@@ -56,3 +56,34 @@ test("mapPropertyKind and parseDisplaySize", () => {
   assert.equal(parseDisplaySize("1,076 sq. ft."), 100); // 1076 * 0.092903 ≈ 100
   assert.equal(parseDisplaySize(undefined), undefined);
 });
+
+test("normaliseSearchProperty converts weekly rents to monthly pcm", () => {
+  const withDisplay = normaliseSearchProperty({
+    id: 96531378,
+    transactionType: "rent",
+    price: {
+      amount: 425,
+      frequency: "weekly",
+      displayPrices: [
+        { displayPrice: "£1,842 pcm" },
+        { displayPrice: "£425 pw" },
+      ],
+    },
+    bedrooms: 1,
+    propertySubType: "Flat",
+    displayAddress: "Westminster, SW1",
+  });
+  assert.equal(withDisplay.price, 1842);
+  assert.equal(withDisplay.rentPeriod, "pcm");
+
+  const fallback = normaliseSearchProperty({
+    id: 96223221,
+    price: { amount: 375, frequency: "weekly" },
+    bedrooms: 1,
+    propertySubType: "Flat",
+    displayAddress: "Maida Vale, W9",
+  });
+  assert.equal(fallback.transactionType, "rent");
+  assert.equal(fallback.price, 1625);
+  assert.equal(fallback.rentPeriod, "pcm");
+});

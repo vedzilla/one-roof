@@ -5,6 +5,7 @@ import type { PortalAdapter } from "../core/adapter.js";
 import type { PropertyKind, SearchCriteria, LocationRef, SearchResult, FederatedListing } from "../core/types.js";
 import { federatedSearch } from "../federation/search.js";
 import { resolvePortalLocation } from "../federation/locate.js";
+import { CACHE_HIT_FLOOR } from "../store/listingStore.js";
 import {
   resolveLocation,
   findComparables,
@@ -30,6 +31,25 @@ export interface ToolContext {
   store?: import("../store/listingStore.js").ListingStore;
   /** Provenance of the most recent search, surfaced by list_sources. */
   lastSearch?: { at: string; location: string; result: SearchResult };
+}
+
+function optionalNumber(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function snapshotMaxAgeMs(ctx: ToolContext): number | undefined {
+  const raw = process.env.UK_PROPERTY_SNAPSHOT_TTL_MS;
+  if (raw !== undefined && raw !== "") {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  // In local mode requests come from the user's own IP, so stale bundled
+  // snapshots should refresh live once past searchTtlMs. Hosted mode keeps
+  // serving the snapshot by default unless UK_PROPERTY_SNAPSHOT_TTL_MS or
+  // `fresh: true` requests a live pull.
+  return ctx.config.mode === "local" ? ctx.config.cache.searchTtlMs : undefined;
 }
 
 /** Wrap any JSON-serialisable value as a tool text result. */
@@ -150,39 +170,76 @@ export const TOOLS: ToolDef[] = [
       radiusMiles: z.number().positive().optional(),
       keywords: z.array(z.string()).optional(),
       includeUnderOffer: z.boolean().optional(),
+      fresh: z.boolean().optional().describe("Bypass the cached snapshot and fetch live listings from portals."),
     },
     handler: async (args, ctx) => {
+      const query = String(args.location ?? "");
+      const fresh = Boolean(args.fresh);
       const criteria: SearchCriteria = {
         transactionType: (args.transactionType as "sale" | "rent") ?? "sale",
-        minPrice: args.minPrice ? Number(args.minPrice) : undefined,
-        maxPrice: args.maxPrice ? Number(args.maxPrice) : undefined,
-        minBedrooms: args.minBedrooms ? Number(args.minBedrooms) : undefined,
-        maxBedrooms: args.maxBedrooms ? Number(args.maxBedrooms) : undefined,
+        minPrice: optionalNumber(args.minPrice),
+        maxPrice: optionalNumber(args.maxPrice),
+        minBedrooms: optionalNumber(args.minBedrooms),
+        maxBedrooms: optionalNumber(args.maxBedrooms),
         propertyKinds: args.propertyKinds as PropertyKind[] | undefined,
-        radiusMiles: args.radiusMiles ? Number(args.radiusMiles) : undefined,
+        radiusMiles: optionalNumber(args.radiusMiles),
         includeUnderOffer: Boolean(args.includeUnderOffer),
       };
 
-      // Read-through cache: serve instantly on a snapshot hit, else pull live below.
-      if (ctx.store?.loaded) {
-        const hits = ctx.store.search(String(args.location ?? ""), criteria, 60);
-        if (hits.length > 0) {
-          return json({
-            status: "ok",
-            source: "cached",
-            collectedAt: ctx.store.collectedAt,
-            coveredAreas: ctx.store.coveredAreas,
-            count: hits.length,
-            listings: hits.map(listingRow),
-          });
-        }
+      // Read-through cache: serve instantly on a fresh snapshot hit for an area
+      // the snapshot actually covers; otherwise pull live below.
+      const maxAgeMs = snapshotMaxAgeMs(ctx);
+      const cached = ctx.store?.loaded ? ctx.store.searchAll(query, criteria) : [];
+      const covered = Boolean(
+        ctx.store?.loaded &&
+          cached.length > 0 &&
+          (ctx.store.coversArea(query) || cached.length >= CACHE_HIT_FLOOR),
+      );
+      const isFresh =
+        maxAgeMs === undefined ? true : Boolean(ctx.store?.isAreaFresh(query, maxAgeMs));
+
+      if (!fresh && covered && isFresh) {
+        return json({
+          status: "ok",
+          source: "cached",
+          collectedAt: ctx.store!.collectedAtFor(query),
+          stale: !ctx.store!.isAreaFresh(query, ctx.config.cache.searchTtlMs),
+          coveredAreas: ctx.store!.coveredAreas,
+          coverage: cached.length > 60 ? "partial" : "complete",
+          count: Math.min(cached.length, 60),
+          total: cached.length,
+          listings: cached.slice(0, 60).map(listingRow),
+        });
       }
 
-      const location = await resolvePortalLocation(ctx.adapters, ctx.enrichment, String(args.location));
-      if (!location) return json({ status: "location_not_found", query: args.location });
+      const cachedFallback = (reason: string, extra: Record<string, unknown> = {}) =>
+        json({
+          status: "ok",
+          source: "cached",
+          stale: true,
+          note: reason,
+          collectedAt: ctx.store?.collectedAtFor(query),
+          coveredAreas: ctx.store?.coveredAreas ?? [],
+          coverage: cached.length > 60 ? "partial" : "complete",
+          count: Math.min(cached.length, 60),
+          total: cached.length,
+          ...extra,
+          listings: cached.slice(0, 60).map(listingRow),
+        });
+
+      const location = await resolvePortalLocation(ctx.adapters, ctx.enrichment, query);
+      if (!location) {
+        if (!fresh && cached.length > 0) {
+          return cachedFallback("Could not resolve location live; returning cached snapshot matches.");
+        }
+        return json({ status: "location_not_found", query: args.location });
+      }
 
       const usable = ctx.adapters.filter((a) => location.portalRefs[a.id]);
       if (usable.length === 0) {
+        if (!fresh && cached.length > 0) {
+          return cachedFallback("No portal accepted this location live; returning cached snapshot matches.");
+        }
         return json({
           status: "no_portal_location",
           note: "Could not map this location to a portal id yet. Try a more specific place or postcode.",
@@ -191,8 +248,14 @@ export const TOOLS: ToolDef[] = [
       }
 
       const result = await federatedSearch(usable, ctx.enrichment, criteria, location);
-      if (ctx.store && result.results.length) ctx.store.add(result.results, String(args.location));
-      ctx.lastSearch = { at: new Date().toISOString(), location: String(args.location), result };
+      const allFailed = result.sources.length > 0 && result.sources.every((s) => s.status !== "ok");
+      if (result.results.length === 0 && allFailed && !fresh && cached.length > 0) {
+        return cachedFallback("All live portals failed or were blocked; returning cached snapshot matches.", {
+          sources: result.sources,
+        });
+      }
+      if (ctx.store && result.results.length) ctx.store.add(result.results, query);
+      ctx.lastSearch = { at: new Date().toISOString(), location: query, result };
 
       // Summarise for the model: compact listing rows + coverage + sources.
       return json({

@@ -13,7 +13,10 @@ export interface OtmSearchPage {
 }
 
 export function parseSearchResults(nextData: any, transactionType: TransactionType): OtmSearchPage | undefined {
-  const results = nextData?.props?.initialReduxState?.results;
+  // Live Next.js responses nest initialReduxState under pageProps; keep the
+  // legacy top-level path as a fallback for older snapshots/fixtures.
+  const results =
+    nextData?.props?.pageProps?.initialReduxState?.results ?? nextData?.props?.initialReduxState?.results;
   if (!results || !Array.isArray(results.list)) return undefined;
   const total = Number(
     String(results.totalResults ?? results.paginationControls?.total ?? "0").replace(/[^\d]/g, ""),
