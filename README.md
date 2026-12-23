@@ -48,6 +48,19 @@ EPC is the only open source needing a free key. Without it everything else still
 with it you get true floor area and £/sqft. Register at the MHCLG *Get energy performance
 of buildings data* service, then set `EPC_API_EMAIL` and `EPC_API_KEY`.
 
+### Commute search (TfL Unified API, optional free key)
+
+`commute_search` uses the TfL Unified API to estimate London door-to-door travel times
+(`public_transport`, `cycling`, and `walking`). Nearby listings are bucketed into ~400m
+coordinate cells to keep request volume low.
+
+- **Keyless:** Works out of the box for light use, capped at 25 coordinate cells per search.
+- **Higher rate limit (recommended):** Register a free app key at the
+  [TfL API portal](https://api-portal.tfl.gov.uk/) and set `TFL_APP_KEY` in your
+  environment. With a key set, `commute_search` raises the per-search cap to 60 cells and
+  hits far fewer `429` limits.
+- **Scope:** London only; `driving` is not supported by TfL.
+
 ### Build note
 
 In this environment `tsc` runs very slowly; iterate with `npx tsx` (runs the TypeScript
