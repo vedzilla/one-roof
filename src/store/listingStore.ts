@@ -98,6 +98,7 @@ export class ListingStore {
       if (criteria.maxPrice != null && p.price > criteria.maxPrice) continue;
       if (criteria.minBedrooms != null && (p.bedrooms ?? 0) < criteria.minBedrooms) continue;
       if (criteria.maxBedrooms != null && p.bedrooms != null && p.bedrooms > criteria.maxBedrooms) continue;
+      if (criteria.furnishing?.length && (!p.furnishing || !criteria.furnishing.includes(p.furnishing))) continue;
 
       if (q && !this.matchesArea(item, q)) continue;
       out.push(item);

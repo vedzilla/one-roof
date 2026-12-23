@@ -1,6 +1,6 @@
 import type { PortalAdapter, AdapterCapabilities, Transport } from "../../core/adapter.js";
 import { PortalBlockedError } from "../../core/adapter.js";
-import type { Listing, LocationRef, RawListing, SearchCriteria } from "../../core/types.js";
+import type { Furnishing, Listing, LocationRef, RawListing, SearchCriteria } from "../../core/types.js";
 import { politeFetch } from "../../enrichment/http.js";
 import { extractNextData, slugify } from "../util.js";
 import { parseSearchResults, normaliseListItem, type OtmSearchPage } from "./parser.js";
@@ -103,8 +103,24 @@ function buildUrl(criteria: SearchCriteria, slug: string, page: number): string 
   if (criteria.minBedrooms != null) params.set("min-bedrooms", String(criteria.minBedrooms));
   if (criteria.maxBedrooms != null) params.set("max-bedrooms", String(criteria.maxBedrooms));
   if (criteria.radiusMiles != null) params.set("radius", `${criteria.radiusMiles}.0`);
+  // OnTheMarket only accepts a single `furnished` value (comma-separated values
+  // return empty), so apply the server-side filter only when one value is requested.
+  if (criteria.transactionType === "rent" && criteria.furnishing?.length === 1) {
+    params.set("furnished", toOtmFurnished(criteria.furnishing[0]!));
+  }
   const qs = params.toString();
   return `https://www.onthemarket.com/${channel}/property/${slug}/${qs ? `?${qs}` : ""}`;
+}
+
+function toOtmFurnished(f: Furnishing): string {
+  switch (f) {
+    case "part_furnished":
+      return "part-furnished";
+    case "unfurnished":
+      return "unfurnished";
+    default:
+      return "furnished";
+  }
 }
 
 function toRaw(l: Listing): RawListing {

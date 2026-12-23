@@ -46,6 +46,8 @@ export interface LocationRef {
 
 export type TransactionType = "sale" | "rent";
 
+export type Furnishing = "furnished" | "part_furnished" | "unfurnished";
+
 export type PropertyKind =
   | "flat"
   | "terraced"
@@ -68,6 +70,8 @@ export interface SearchCriteria {
   radiusMiles?: number;
   /** Rent period, only meaningful when transactionType === "rent". */
   rentPeriod?: "pcm" | "pw";
+  /** Furnishing filter (rentals only). */
+  furnishing?: Furnishing[];
   /** Free-text keywords ("garden", "period"), passed through where supported. */
   keywords?: string[];
   /** Include listings already marked sold/let STC. */
@@ -109,6 +113,8 @@ export interface Listing {
   /** Asking price in GBP. For rentals this is the amount for `rentPeriod`. */
   price: number;
   rentPeriod?: "pcm" | "pw";
+  /** Furnishing status when reported by the portal (detail pages or filtered search). */
+  furnishing?: Furnishing;
 
   title: string;
   address: string;

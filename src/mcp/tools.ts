@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Config } from "../core/config.js";
 import type { EnrichmentClient } from "../enrichment/client.js";
 import type { PortalAdapter } from "../core/adapter.js";
-import type { PropertyKind, SearchCriteria, LocationRef, SearchResult, FederatedListing } from "../core/types.js";
+import type { Furnishing, PropertyKind, SearchCriteria, LocationRef, SearchResult, FederatedListing } from "../core/types.js";
 import { federatedSearch } from "../federation/search.js";
 import { resolvePortalLocation } from "../federation/locate.js";
 import {
@@ -45,6 +45,7 @@ function listingRow(f: FederatedListing) {
     seenOn: f.portalListings.map((p) => ({ portal: p.portal, price: p.price, url: p.url })),
     price: f.primary.price,
     rentPeriod: f.primary.rentPeriod,
+    furnishing: f.primary.furnishing,
     bedrooms: f.primary.bedrooms,
     bathrooms: f.primary.bathrooms,
     kind: f.primary.propertyKind,
@@ -87,6 +88,10 @@ const propertyKind = z.enum([
   "land",
   "other",
 ]);
+
+const furnishing = z
+  .enum(["furnished", "part_furnished", "unfurnished"])
+  .describe("Rental furnishing preference.");
 
 // --- placeholder result helper ----------------------------------------------
 
@@ -147,6 +152,10 @@ export const TOOLS: ToolDef[] = [
       minBedrooms: z.number().int().nonnegative().optional(),
       maxBedrooms: z.number().int().nonnegative().optional(),
       propertyKinds: z.array(propertyKind).optional(),
+      furnishing: z
+        .array(furnishing)
+        .optional()
+        .describe("Filter rentals by furnishing (Rightmove supports multiple; OnTheMarket filters server-side for a single value)."),
       radiusMiles: z.number().positive().optional(),
       keywords: z.array(z.string()).optional(),
       includeUnderOffer: z.boolean().optional(),
@@ -159,6 +168,7 @@ export const TOOLS: ToolDef[] = [
         minBedrooms: args.minBedrooms ? Number(args.minBedrooms) : undefined,
         maxBedrooms: args.maxBedrooms ? Number(args.maxBedrooms) : undefined,
         propertyKinds: args.propertyKinds as PropertyKind[] | undefined,
+        furnishing: args.furnishing as Furnishing[] | undefined,
         radiusMiles: args.radiusMiles ? Number(args.radiusMiles) : undefined,
         includeUnderOffer: Boolean(args.includeUnderOffer),
       };
@@ -181,7 +191,12 @@ export const TOOLS: ToolDef[] = [
       const location = await resolvePortalLocation(ctx.adapters, ctx.enrichment, String(args.location));
       if (!location) return json({ status: "location_not_found", query: args.location });
 
-      const usable = ctx.adapters.filter((a) => location.portalRefs[a.id]);
+      // Only run adapters that support server-side furnishing filters when requested.
+      const usable = ctx.adapters.filter((a) => {
+        if (!location.portalRefs[a.id]) return false;
+        if (criteria.furnishing?.length && a.id !== "rightmove" && a.id !== "onthemarket") return false;
+        return true;
+      });
       if (usable.length === 0) {
         return json({
           status: "no_portal_location",
@@ -191,7 +206,9 @@ export const TOOLS: ToolDef[] = [
       }
 
       const result = await federatedSearch(usable, ctx.enrichment, criteria, location);
-      if (ctx.store && result.results.length) ctx.store.add(result.results, String(args.location));
+      if (ctx.store && result.results.length && !criteria.furnishing?.length) {
+        ctx.store.add(result.results, String(args.location));
+      }
       ctx.lastSearch = { at: new Date().toISOString(), location: String(args.location), result };
 
       // Summarise for the model: compact listing rows + coverage + sources.
@@ -207,6 +224,7 @@ export const TOOLS: ToolDef[] = [
           seenOn: f.portalListings.map((p) => ({ portal: p.portal, price: p.price, url: p.url })),
           price: f.primary.price,
           rentPeriod: f.primary.rentPeriod,
+          furnishing: f.primary.furnishing,
           bedrooms: f.primary.bedrooms,
           bathrooms: f.primary.bathrooms,
           kind: f.primary.propertyKind,

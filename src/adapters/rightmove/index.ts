@@ -1,6 +1,6 @@
 import type { PortalAdapter, AdapterCapabilities, Transport } from "../../core/adapter.js";
 import { PortalBlockedError } from "../../core/adapter.js";
-import type { Listing, LocationRef, RawListing, SearchCriteria } from "../../core/types.js";
+import type { Furnishing, Listing, LocationRef, RawListing, SearchCriteria } from "../../core/types.js";
 import { politeFetch } from "../../enrichment/http.js";
 import {
   extractNextData,
@@ -160,8 +160,31 @@ function buildSearchUrl(
   if (criteria.minBedrooms != null) params.set("minBedrooms", String(criteria.minBedrooms));
   if (criteria.maxBedrooms != null) params.set("maxBedrooms", String(criteria.maxBedrooms));
   if (criteria.radiusMiles != null) params.set("radius", String(criteria.radiusMiles));
+  if (criteria.transactionType === "rent" && criteria.furnishing?.length) {
+    params.set("furnishTypes", criteria.furnishing.map(toRightmoveFurnishType).join(","));
+  }
   if (!criteria.includeUnderOffer) params.set("includeSSTC", "false");
   return `https://www.rightmove.co.uk/${channel}/find.html?${params.toString()}`;
+}
+
+function toRightmoveFurnishType(f: Furnishing): string {
+  switch (f) {
+    case "part_furnished":
+      return "partFurnished";
+    case "unfurnished":
+      return "unfurnished";
+    default:
+      return "furnished";
+  }
+}
+
+function parseFurnishing(raw?: string): Furnishing | undefined {
+  if (!raw) return undefined;
+  const s = raw.toLowerCase();
+  if (s.includes("unfurnished")) return "unfurnished";
+  if (s.includes("part")) return "part_furnished";
+  if (s.includes("furnished")) return "furnished";
+  return undefined;
 }
 
 function canSplit(minPrice: number | undefined, maxPrice: number | undefined): boolean {
@@ -240,6 +263,7 @@ function normaliseDetail(pd: any): Listing {
     status: pd.status?.published === false ? "withdrawn" : "available",
     price,
     rentPeriod: isRent ? "pcm" : undefined,
+    furnishing: isRent ? parseFurnishing(pd.lettings?.furnishType) : undefined,
     title: pd.text?.pageTitle ?? `${pd.bedrooms ?? ""} bed ${pd.propertySubType ?? ""}`.trim(),
     address: pd.address?.displayAddress ?? "",
     postcode:
